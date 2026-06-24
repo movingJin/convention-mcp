@@ -1,9 +1,12 @@
 """FastAPI 진입점.
 
-- /mcp        : MCP Streamable HTTP 엔드포인트 (Claude 가 연결)
-- /api/*      : admin 콘솔용 REST (문서 목록/조회/업로드/수정/삭제/리로드)
+- /mcp        : MCP Streamable HTTP 엔드포인트 (Claude 가 연결). API 키로 보호(MCP_AUTH).
+- /api/auth/* : 관리자 로그인(비밀번호 → 서명 토큰)
+- /api/*      : admin 콘솔용 REST. 로그인 토큰(Bearer) 필요.
 
-폐쇄망 내부용. 사용자 인증(API 키)은 두지 않는다 — 접근 통제는 네트워크 계층에 위임.
+공용망 배포 대비:
+- /mcp 는 발급된 API 키(Authorization: Bearer / X-API-Key)로 인증한다.
+- 관리 콘솔은 누구나 열 수 있으나, 비밀번호 로그인 후에만 데이터에 접근한다.
 admin 쓰기(업로드/수정/삭제)는 ADMIN_WRITE 로 끌 수 있다.
 """
 from __future__ import annotations
@@ -11,12 +14,13 @@ from __future__ import annotations
 import contextlib
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import registry
+from . import apikeys, auth, registry
 from .config import settings
 from .mcp_server import mcp
 
@@ -24,12 +28,27 @@ from .mcp_server import mcp
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     registry.reload()                       # 기동 시 docs/ 스캔
+    _warn_insecure_defaults()               # 공용망 배포 시 위험한 기본값 경고
     async with mcp.session_manager.run():   # FastMCP streamable-http 세션 매니저 구동
         yield
 
 
+def _warn_insecure_defaults() -> None:
+    import logging
+    import os
+    log = logging.getLogger("convention-mcp")
+    if settings.admin_password == "admin":
+        log.warning("ADMIN_PASSWORD 가 기본값('admin')입니다. 공용망 배포 전에 반드시 변경하세요.")
+    if not os.getenv("SECRET_KEY"):
+        log.warning("SECRET_KEY 미설정 — 임의 키로 동작합니다. 재시작/다중 워커 시 로그인 토큰이 무효화됩니다.")
+    if not settings.mcp_auth:
+        log.warning("MCP_AUTH=0 — /mcp 가 무인증으로 개방됩니다(폐쇄망 전용).")
+
+
 # OpenAPI 태그 — Swagger 에서 엔드포인트를 그룹화하고 그룹별 설명을 단다.
 TAGS = [
+    {"name": "auth", "description": "관리자 로그인(비밀번호 → 서명 토큰)."},
+    {"name": "keys", "description": "MCP 사용자용 API 키 발급·활성·삭제."},
     {"name": "system", "description": "서버 상태·문서 재스캔 등 운영 점검용."},
     {"name": "documents", "description": "docs/ 의 .md 문서 조회·등록·수정·삭제·다운로드."},
     {"name": "tools", "description": "MCP tool 동작을 콘솔에서 미리 확인(검색/미리보기)."},
@@ -43,12 +62,38 @@ app = FastAPI(
         "개발 컨벤션·지침·스킬 문서(.md)를 MCP tool 로 노출하는 서버의 **운영 콘솔용 REST API**.\n\n"
         "이 OpenAPI 문서는 사람(운영자)·프론트엔드 콘솔용이다. "
         "**소비 프로젝트의 Claude 는 이 REST 가 아니라 `/mcp` 의 MCP tool 을 사용한다** "
-        "(tool 설명은 MCP 스키마에 별도로 존재). 폐쇄망 내부용이라 사용자 인증은 두지 않으며, "
-        "쓰기(등록/수정/삭제)는 환경변수 `ADMIN_WRITE` 로 끌 수 있다."
+        "(tool 설명은 MCP 스키마에 별도로 존재). `/api/*` 는 관리자 로그인 토큰(Bearer)이, "
+        "`/mcp` 는 발급된 API 키가 필요하며, 쓰기(등록/수정/삭제)는 `ADMIN_WRITE` 로 끌 수 있다."
     ),
     openapi_tags=TAGS,
 )
 
+
+# ── 인증 미들웨어 ─────────────────────────────────────────────────────────
+# /mcp  → API 키(Authorization: Bearer <key> 또는 X-API-Key) 필요 (MCP_AUTH=1)
+# /api/* → 관리자 로그인 토큰(Authorization: Bearer <token>) 필요. 단 /api/auth/* 는 공개.
+class AuthMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        # CORS preflight 는 통과시킨다(CORSMiddleware 가 처리).
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
+        if settings.mcp_auth and (path == "/mcp" or path.startswith("/mcp/")):
+            key = auth.bearer_from_header(request.headers.get("authorization")) \
+                or request.headers.get("x-api-key")
+            if not apikeys.verify(key):
+                return JSONResponse({"detail": "유효한 API 키가 필요합니다."}, status_code=401)
+
+        elif path.startswith("/api/") and not path.startswith("/api/auth/"):
+            token = auth.bearer_from_header(request.headers.get("authorization"))
+            if auth.verify_token(token) is None:
+                return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
+
+        return await call_next(request)
+
+
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -88,6 +133,24 @@ class RawIn(BaseModel):
     )
 
 
+class LoginIn(BaseModel):
+    """관리자 로그인 요청 본문."""
+
+    password: str = Field(..., description="관리자 비밀번호(환경변수 ADMIN_PASSWORD).")
+
+
+class KeyIn(BaseModel):
+    """API 키 발급 요청 본문."""
+
+    name: str = Field("", description="키 식별용 이름(예: 사용 프로젝트/사람). 표시용.", examples=["team-backend"])
+
+
+class KeyToggleIn(BaseModel):
+    """API 키 활성/비활성 변경 본문."""
+
+    enabled: bool = Field(..., description="true=활성(인증 통과), false=비활성(차단).")
+
+
 def _meta(d: DocIn) -> dict:
     return {
         "id": d.id,
@@ -97,6 +160,91 @@ def _meta(d: DocIn) -> dict:
         "tags": d.tags,
         "enabled": d.enabled,
     }
+
+
+# ── 인증 (로그인) ─────────────────────────────────────────────────────────
+@app.post(
+    "/api/auth/login",
+    tags=["auth"],
+    summary="관리자 로그인",
+    response_description="서명 토큰과 유효시간(초)",
+)
+async def login(body: LoginIn):
+    """비밀번호가 맞으면 만료시간이 있는 서명 토큰을 발급한다.
+
+    이후 모든 `/api/*` 요청은 `Authorization: Bearer <token>` 헤더가 필요하다.
+    비밀번호가 틀리면 401.
+    """
+    if not auth.check_password(body.password):
+        raise HTTPException(401, "비밀번호가 올바르지 않습니다.")
+    return {"token": auth.make_token(), "expires_in": settings.token_ttl}
+
+
+@app.get(
+    "/api/auth/me",
+    tags=["auth"],
+    summary="로그인 세션 확인",
+    response_description="토큰이 유효하면 ok",
+)
+async def me(request: Request):
+    """프론트엔드가 저장된 토큰의 유효성을 확인하는 용도.
+
+    미들웨어를 통과했다는 것 자체가 토큰이 유효하다는 의미다.
+    """
+    token = auth.bearer_from_header(request.headers.get("authorization"))
+    payload = auth.verify_token(token)
+    return {"ok": True, "sub": payload.get("sub") if payload else None}
+
+
+# ── API 키 관리 ───────────────────────────────────────────────────────────
+@app.get(
+    "/api/keys",
+    tags=["keys"],
+    summary="API 키 목록",
+    response_description="키 메타(평문/해시 제외) 목록",
+)
+async def list_api_keys():
+    """발급된 API 키 목록을 반환한다(평문 키는 발급 시 1회만 노출, 여기선 접두사만)."""
+    return {"keys": apikeys.list_keys(), "mcp_auth": settings.mcp_auth}
+
+
+@app.post(
+    "/api/keys",
+    status_code=201,
+    tags=["keys"],
+    summary="API 키 발급",
+    response_description="발급된 키(전체 값은 이 응답에서만 확인 가능)",
+)
+async def create_api_key(body: KeyIn):
+    """새 API 키를 발급한다. 응답의 `key` 전체 값은 **이때만** 볼 수 있다(이후 재확인 불가)."""
+    return apikeys.create_key(body.name)
+
+
+@app.patch(
+    "/api/keys/{key_id}",
+    tags=["keys"],
+    summary="API 키 활성/비활성",
+    response_description="변경된 키 메타",
+)
+async def toggle_api_key(key_id: str, body: KeyToggleIn):
+    """키를 활성/비활성 전환한다. 비활성 키는 인증에서 거부된다."""
+    res = apikeys.set_enabled(key_id, body.enabled)
+    if res is None:
+        raise HTTPException(404, f"알 수 없는 key_id: {key_id}")
+    return res
+
+
+@app.delete(
+    "/api/keys/{key_id}",
+    tags=["keys"],
+    summary="API 키 삭제",
+    response_description="삭제된 key_id",
+)
+async def delete_api_key(key_id: str):
+    """키를 영구 삭제한다."""
+    if not apikeys.delete_key(key_id):
+        raise HTTPException(404, f"알 수 없는 key_id: {key_id}")
+    return {"deleted": key_id}
 
 
 # ── admin REST ──────────────────────────────────────────────────────────
@@ -121,6 +269,7 @@ async def health():
         "doc_count": len(docs),
         "enabled_count": sum(1 for d in docs if d.enabled),
         "admin_write": settings.admin_write,
+        "mcp_auth": settings.mcp_auth,
     }
 
 

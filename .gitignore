@@ -17,6 +17,10 @@ env/
 # keep the example
 !.env.example
 
+# Runtime data (issued API key hashes 등) — 커밋 금지
+backend/data/
+api_keys.json
+
 # ---- Node / frontend ----
 node_modules/
 dist/

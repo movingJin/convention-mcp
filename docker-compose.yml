@@ -1,0 +1,32 @@
+# Convention MCP — 백엔드(FastAPI/MCP) + 프론트엔드(nginx) 배포
+#
+# 사용:
+#   1) cp backend/.env.example backend/.env  후 ADMIN_PASSWORD / SECRET_KEY 변경
+#   2) docker compose up -d --build
+#   3) 콘솔: http://<서버>:8080   |   MCP: http://<서버>:8080/mcp (또는 :8765/mcp 직접)
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file:
+      - path: ./backend/.env      # ADMIN_PASSWORD, SECRET_KEY, MCP_AUTH 등
+        required: false           # 없어도 기동(기본값으로 동작). 운영 전 반드시 작성
+    environment:
+      DOCS_DIR: /docs             # 컨테이너 내 문서 경로(아래 볼륨)
+      DATA_DIR: /data             # api_keys.json 저장 위치(아래 볼륨)
+    volumes:
+      - ./docs:/docs              # 문서 원문(.md). 콘솔 업로드/편집이 여기에 반영됨
+      - cmc-data:/data            # API 키 등 런타임 데이터(영속)
+    ports:
+      - "8765:8765"               # MCP/REST 직접 접근(선택). nginx 만 쓰려면 제거 가능
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "28082:80"                 # 관리 콘솔 + /api·/mcp 프록시
+
+volumes:
+  cmc-data:

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "convention-mcp": {
+      "type": "http",
+      "url": "http://<서버호스트>:8080/mcp",
+      "headers": { "Authorization": "Bearer <관리 콘솔에서 발급받은 API 키>" }
+    }
+  }
+}
