@@ -9,8 +9,7 @@ services:
     build: ./backend
     restart: unless-stopped
     env_file:
-      - path: ./backend/.env      # ADMIN_PASSWORD, SECRET_KEY, MCP_AUTH 등
-        required: false           # 없어도 기동(기본값으로 동작). 운영 전 반드시 작성
+      - ./backend/.env      # ADMIN_PASSWORD, SECRET_KEY, MCP_AUTH 등
     environment:
       DOCS_DIR: /docs             # 컨테이너 내 문서 경로(아래 볼륨)
       DATA_DIR: /data             # api_keys.json 저장 위치(아래 볼륨)
