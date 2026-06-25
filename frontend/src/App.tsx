@@ -202,7 +202,6 @@ function Console({ onLogout }: { onLogout: () => void }) {
         <span className="grow" />
         <button className={`btn ghost ${view === 'docs' ? 'sel' : ''}`} onClick={() => setView('docs')}>문서</button>
         <button className={`btn ghost ${view === 'keys' ? 'sel' : ''}`} onClick={() => setView('keys')}>API 키</button>
-        <button className="btn ghost" onClick={() => refresh().catch((e) => setError(String(e)))}>새로고침</button>
         <button className="btn ghost" onClick={onLogout}>로그아웃</button>
       </div>
 
