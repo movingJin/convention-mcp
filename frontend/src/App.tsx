@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 interface Health {
   status: string
@@ -279,7 +280,7 @@ function Console({ onLogout }: { onLogout: () => void }) {
                 {tab === 'preview' && (
                   <>
                     <DocMetaBar doc={selected} />
-                    <div className="markdown"><ReactMarkdown>{selected.content}</ReactMarkdown></div>
+                    <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{selected.content}</ReactMarkdown></div>
                   </>
                 )}
                 {tab === 'edit' && (
