@@ -180,8 +180,6 @@ tool 4개(`list_guides`/`get_guide`/`search_guide`/`list_sections`)가 보이는
 - 특정 주제만 필요하면 → `search_guide("키워드")` (전체) 또는 `search_guide("키워드", "development")` (특정 문서)
 
 규칙과 충돌하는 코드는 작성하지 않는다.
-새 패키지·라이브러리·의존성이 필요하면 임의로 추가하지 말고, development 가이드의
-"의존성 추가 정책"에 따라 사용자에게 "관리자를 통한 의존성 반입이 필요합니다." 라고 안내한다.
 ```
 
 작성 팁:
